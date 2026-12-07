@@ -256,38 +256,82 @@ def list_route_rules():
 
 
 @router.get("/rescue-time-calc/{rescue_id}")
-def calculate_rescue_time(rescue_id: int):
-    """计算困人救援时间差：响应时间和解救耗时"""
+def calculate_rescue_time(rescue_id: str):
+    """计算困人救援时间差：响应时间和解救耗时。
+
+    与监察复盘核对共用 ``app.rescue_timing`` 的同一口径：当某阶段两端
+    时刻顺序冲突（如到场早于报困）时，不再把负差值当作实测时长返回，
+    该阶段标记为 ``conflict`` 并单独待核；顺序合法的阶段保留实测分钟数。
+    ``rescue_id`` 兼容数字 id 与救援编号。
+    """
+    from app.rescue_timing import evaluate_rescue_times
     from app.store import store
 
-    row = store.find("rescue", rescue_id)
+    row = None
+    text = str(rescue_id).strip()
+    if text.isdigit():
+        row = store.find("rescue", int(text))
+    if row is None:
+        row = next(
+            (r for r in store.rows("rescue")
+             if str(r.get("救援编号") or r.get("rescue_no") or "") == text),
+            None,
+        )
+    if row is None:
+        digits = "".join(ch for ch in text if ch.isdigit())
+        if digits:
+            row = store.find("rescue", int(digits))
     if not row:
         raise HTTPException(404, detail=f"救援记录{rescue_id}不存在")
 
-    trapped_time = row.get("困人时间", "")
-    arrive_time = row.get("到达时间", "")
-    rescue_time = row.get("解救时间", "")
+    evaluation = evaluate_rescue_times(row)
+    response_phase = evaluation["phases"]["response"]
+    rescue_phase = evaluation["phases"]["rescue"]
+    total_phase = evaluation["phases"]["total"]
 
-    result = {"rescue_id": rescue_id}
-    try:
-        if trapped_time and arrive_time:
-            t1 = datetime.strptime(trapped_time, "%Y-%m-%d %H:%M")
-            t2 = datetime.strptime(arrive_time, "%Y-%m-%d %H:%M")
-            result["response_minutes"] = (t2 - t1).total_seconds() / 60
-            result["response_readable"] = f"{int(result['response_minutes'])}分钟"
-        if arrive_time and rescue_time:
-            t2 = datetime.strptime(arrive_time, "%Y-%m-%d %H:%M")
-            t3 = datetime.strptime(rescue_time, "%Y-%m-%d %H:%M")
-            result["rescue_minutes"] = (t3 - t2).total_seconds() / 60
-            result["rescue_readable"] = f"{int(result['rescue_minutes'])}分钟"
-        if trapped_time and rescue_time:
-            t1 = datetime.strptime(trapped_time, "%Y-%m-%d %H:%M")
-            t3 = datetime.strptime(rescue_time, "%Y-%m-%d %H:%M")
-            result["total_minutes"] = (t3 - t1).total_seconds() / 60
-            result["total_readable"] = f"{int(result['total_minutes'])}分钟"
-    except ValueError:
-        result["error"] = "时间格式解析失败，请使用 YYYY-MM-DD HH:MM 格式"
+    result: dict[str, Any] = {
+        "rescue_id": row.get("id", rescue_id),
+        "rescue_ref": row.get("救援编号") or row.get("id"),
+        "rescue_no": row.get("救援编号"),
+        "engine": evaluation["engine"],
+        "times": evaluation["times"],
+        "phases": evaluation["phase_list"],
+        "phase_detail": evaluation["phases"],
+        # 扁平字段保持旧契约：冲突阶段 minutes 为 None，绝不再返回负数。
+        "response_minutes": evaluation["response_minutes"],
+        "response_status": response_phase["status"],
+        "response_conflict": response_phase["conflict"],
+        "response_readable": response_phase["readable"],
+        "response_reason": response_phase["reason"],
+        "rescue_minutes": evaluation["rescue_minutes"],
+        "rescue_status": rescue_phase["status"],
+        "rescue_conflict": rescue_phase["conflict"],
+        "rescue_readable": rescue_phase["readable"],
+        "rescue_reason": rescue_phase["reason"],
+        "total_minutes": evaluation["total_minutes"],
+        "total_status": total_phase["status"],
+        "total_readable": total_phase["readable"],
+        "valid_phases": evaluation["valid_phases"],
+        "pending_phases": evaluation["pending_phases"],
+        "conflict_phases": evaluation["conflict_phases"],
+        "consistent": not evaluation["has_conflict"],
+    }
+    # 审计用原始有符号差值（不代表实测时长，前端不得直接展示为用时）。
+    if response_phase["signed_minutes"] is not None:
+        result["response_signed_minutes"] = response_phase["signed_minutes"]
+    if rescue_phase["signed_minutes"] is not None:
+        result["rescue_signed_minutes"] = rescue_phase["signed_minutes"]
+    if response_phase["status"] == "invalid_time" or rescue_phase["status"] == "invalid_time":
+        result["error"] = "时间格式解析失败，请使用 YYYY-MM-DD HH:MM 或 HH:MM 格式"
+    elif evaluation["has_conflict"]:
+        result["warning"] = "存在时点顺序冲突的阶段，该阶段已单独待核，未计为负时长"
     return result
+
+
+@router.post("/rescue-time-calc/{rescue_id}")
+def calculate_rescue_time_post(rescue_id: str):
+    """核对请求的 POST 别名，语义与 GET 一致（便于监察端按请求方式调用）。"""
+    return calculate_rescue_time(rescue_id)
 
 
 @router.get("/reg-code-validate")

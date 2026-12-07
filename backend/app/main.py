@@ -12,6 +12,8 @@ from app.dispatch_feature import router as feature_router
 from app.dispatch_business import router as business_router
 from app.analysis import router as analysis_router
 from app.intake import router as intake_router
+from app.rescue_review import alias_router as rescue_review_alias_router
+from app.rescue_review import router as rescue_review_router
 from app.config import settings
 from app.routers import ROUTERS
 from app.store import store
@@ -44,5 +46,8 @@ app.include_router(feature_router)
 app.include_router(business_router)
 app.include_router(analysis_router)
 app.include_router(intake_router)
+# 救援用时核对与监察复盘签发：规范前缀 + 多入口别名，均须先于通用 /api/{module}。
+app.include_router(rescue_review_router)
+app.include_router(rescue_review_alias_router)
 for module in ROUTERS:
     app.include_router(module.router)

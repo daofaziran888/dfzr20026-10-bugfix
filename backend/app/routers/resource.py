@@ -79,6 +79,13 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
     entry = service.get_entry(entry_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{service.ENTITY} {entry_id} 不存在或已归档")
+    # 救援详情与监察复盘共用同一时点口径：直接附上规范用时核对结果，
+    # 避免两个入口各自相减导致用时对不上或把倒挂阶段显示成负数。
+    if module == "rescue":
+        from app.rescue_timing import evaluate_rescue_times
+
+        entry = dict(entry)
+        entry["timing"] = evaluate_rescue_times(entry)
     return entry
 
 
